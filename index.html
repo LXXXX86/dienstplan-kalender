@@ -1,0 +1,270 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Dienstplan in den Kalender</title>
+<style>
+:root{--bg:#f6f7f4;--card:#ffffff;--fg:#1f2a24;--dim:#5d6b63;--line:#dfe5df;--accent:#2f6b4f;--accent-fg:#ffffff;--soft:#e8f1ec;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#141a17;--card:#1c2420;--fg:#e8eee9;--dim:#9baba1;--line:#2c3631;--accent:#7cc4a0;--accent-fg:#0f1512;--soft:#22302a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:24px max(16px,env(safe-area-inset-left)) 48px max(16px,env(safe-area-inset-right))}
+main{max-width:640px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1fr);gap:16px}
+h1{font-size:1.6rem;line-height:1.2;margin:0;text-wrap:balance}
+p{margin:0}
+.lead{color:var(--dim)}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.step{font-size:.8rem;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--accent)}
+label{font-weight:600}
+input[type=text],select{width:100%;font:inherit;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
+input[type=file]{font:inherit;max-width:100%}
+.check{display:flex;gap:10px;align-items:flex-start;font-weight:400}
+.check input{margin-top:5px;width:18px;height:18px}
+button{font:inherit;font-weight:700;padding:14px 18px;border:0;border-radius:12px;background:var(--accent);color:var(--accent-fg);cursor:pointer;width:100%}
+button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.msg{padding:10px 12px;border-radius:10px;background:var(--soft)}
+.err{background:#fde8e6;color:#7a1f14}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+td,th{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);font-size:.95rem}
+th{color:var(--dim);font-weight:600}
+.wrap{max-height:320px;overflow:auto}
+.help{color:var(--dim);font-size:.92rem}
+.help b{color:var(--fg)}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header style="display:grid;gap:6px">
+    <h1>Dienstplan in den Kalender</h1>
+    <p class="lead">Excel-Dienstplan auswählen, deinen Namen wählen, Kalender-Datei laden. Die Datei bleibt auf deinem Gerät, nichts wird hochgeladen.</p>
+  </header>
+
+  <section>
+    <span class="step">Schritt 1</span>
+    <label for="file">Dienstplan (Excel) auswählen</label>
+    <input id="file" type="file" accept=".xls,.xlsx,.xlsm,.ods">
+    <p class="help"><b>Am iPhone:</b> Excel aus Mail oder WhatsApp vorher mit „Teilen → In Dateien sichern“ speichern. Hier dann „Durchsuchen“ wählen und die Datei antippen.</p>
+    <p id="status" class="msg" hidden></p>
+  </section>
+
+  <section id="s2" hidden>
+    <span class="step">Schritt 2</span>
+    <label for="name">Wessen Dienste?</label>
+    <select id="name"></select>
+    <label for="title">Name der Termine im Kalender</label>
+    <input id="title" type="text" value="Dienst Kita">
+    <label class="check"><input id="notes" type="checkbox"> <span>Zusätzlich die Hinweise unter den Tagen als ganztägige Termine (z.&nbsp;B. „Team Blau“, „Lichterfest“)</span></label>
+    <div class="wrap"><table><thead><tr><th>Tag</th><th>Datum</th><th>Von</th><th>Bis</th><th>Pause</th></tr></thead><tbody id="list"></tbody></table></div>
+  </section>
+
+  <section id="s3" hidden>
+    <span class="step">Schritt 3</span>
+    <button id="dl" type="button">Kalender-Datei herunterladen</button>
+    <div class="help">
+      <p><b>iPhone/iPad:</b> Nach dem Tippen „Laden“ bzw. „Hinzufügen“ bestätigen. Falls nur ein Download erscheint: oben rechts auf den Pfeil (Downloads) → Datei antippen → „Alle hinzufügen“.</p>
+      <p><b>Mac:</b> Datei doppelklicken → Kalender öffnet sich → „OK“.</p>
+      <p><b>Windows/Outlook oder Google:</b> Datei öffnen bzw. in Google Kalender unter „Einstellungen → Importieren“.</p>
+      <p>Neuer Plan nächsten Monat? Einfach wieder hier durchlaufen.</p>
+    </div>
+  </section>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+/* Dienstplan-Parser: liest die Wochenblätter (Mo–Fr, je Tag "von | bis | P | insg.")
+   und baut daraus Termine + eine .ics-Datei. Läuft im Browser (global XLSX) und in Node. */
+(function (root) {
+  const TAGE = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+
+  function toDate(v, XLSX) {
+    if (v == null || v === "") return null;
+    if (v instanceof Date) return { y: v.getFullYear(), m: v.getMonth() + 1, d: v.getDate() };
+    if (typeof v === "number" && v > 20000) {
+      const p = XLSX.SSF.parse_date_code(v);
+      return p ? { y: p.y, m: p.m, d: p.d } : null;
+    }
+    if (typeof v === "string") {
+      const m = v.trim().match(/^(\d{1,2})\.(\d{1,2})\.(\d{2,4})$/);
+      if (m) return { y: +m[3] < 100 ? 2000 + +m[3] : +m[3], m: +m[2], d: +m[1] };
+    }
+    return null;
+  }
+
+  /** Uhrzeit als Minuten seit Mitternacht (Excel-Bruchteil, Date oder "08:30"). */
+  function toMinutes(v) {
+    if (v == null || v === "") return null;
+    if (v instanceof Date) return v.getHours() * 60 + v.getMinutes();
+    if (typeof v === "number" && v >= 0 && v < 1) return Math.round(v * 24 * 60);
+    if (typeof v === "string") {
+      const m = v.trim().match(/^(\d{1,2})[:.](\d{2})/);
+      if (m) return +m[1] * 60 + +m[2];
+    }
+    return null;
+  }
+
+  const isName = (v) => typeof v === "string" && v.trim() !== "" && !/^\d+$/.test(v.trim());
+
+  function parseWorkbook(wb, XLSX) {
+    const shifts = []; // {name, date:{y,m,d}, start, end, pause, sheet}
+    const notes = []; // {date, text, sheet}
+    for (const sheetName of wb.SheetNames) {
+      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: null });
+      const hr = rows.findIndex((r) => (r || []).filter((c) => typeof c === "string" && TAGE.includes(c.trim())).length >= 3);
+      if (hr < 0) continue;
+      const days = [];
+      rows[hr].forEach((c, i) => {
+        if (typeof c === "string" && TAGE.includes(c.trim())) {
+          const date = toDate(rows[hr][i + 1], XLSX) || toDate(rows[hr][i + 2], XLSX);
+          if (date) days.push({ col: i, date });
+        }
+      });
+      let lastStaff = hr;
+      for (let r = hr + 1; r < rows.length; r++) {
+        const row = rows[r] || [];
+        if (!isName(row[0])) continue;
+        let found = false;
+        for (const day of days) {
+          const start = toMinutes(row[day.col]);
+          const end = toMinutes(row[day.col + 1]);
+          if (start == null || end == null || end <= start) continue;
+          const p = row[day.col + 2];
+          const pause = typeof p === "number" && p > 0 && p < 3 ? p : 0;
+          shifts.push({ name: row[0].trim(), date: day.date, start, end, pause, sheet: sheetName });
+          found = true;
+        }
+        if (found) lastStaff = r;
+      }
+      for (let r = lastStaff + 1; r < rows.length; r++) {
+        const row = rows[r] || [];
+        if (row[0] != null && row[0] !== "") continue;
+        days.forEach((day, k) => {
+          const until = k + 1 < days.length ? days[k + 1].col : day.col + 4;
+          for (let c = day.col; c < until; c++) {
+            const t = row[c];
+            if (typeof t === "string" && t.trim()) notes.push({ date: day.date, text: t.trim(), sheet: sheetName });
+          }
+        });
+      }
+    }
+    const names = [...new Set(shifts.map((s) => s.name))];
+    return { shifts, notes, names };
+  }
+
+  const pad = (n) => String(n).padStart(2, "0");
+  const ymd = (d) => `${d.y}${pad(d.m)}${pad(d.d)}`;
+  const hm = (min) => `${pad(Math.floor(min / 60))}${pad(min % 60)}00`;
+  const clock = (min) => `${pad(Math.floor(min / 60))}:${pad(min % 60)}`;
+  const esc = (s) => String(s).replace(/\\/g, "\\\\").replace(/;/g, "\\;").replace(/,/g, "\\,").replace(/\n/g, "\\n");
+  const fold = (line) => {
+    const out = [];
+    while (line.length > 74) { out.push(line.slice(0, 74)); line = " " + line.slice(74); }
+    out.push(line);
+    return out.join("\r\n");
+  };
+  const slug = (s) => s.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+
+  const VTZ = [
+    "BEGIN:VTIMEZONE", "TZID:Europe/Berlin",
+    "BEGIN:DAYLIGHT", "TZOFFSETFROM:+0100", "TZOFFSETTO:+0200", "TZNAME:CEST", "DTSTART:19700329T020000", "RRULE:FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU", "END:DAYLIGHT",
+    "BEGIN:STANDARD", "TZOFFSETFROM:+0200", "TZOFFSETTO:+0100", "TZNAME:CET", "DTSTART:19701025T030000", "RRULE:FREQ=YEARLY;BYMONTH=10;BYDAY=-1SU", "END:STANDARD",
+    "END:VTIMEZONE",
+  ];
+
+  /** Baut eine .ics-Datei. opts: {name, title, withNotes, notesFilter} */
+  function buildIcs(parsed, opts) {
+    const now = new Date();
+    const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}00Z`;
+    const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Dienstplan Kalender//DE", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", ...VTZ];
+    const title = (opts.title || "Dienst").trim() || "Dienst";
+    for (const s of parsed.shifts.filter((x) => x.name === opts.name)) {
+      const hours = (s.end - s.start) / 60 - s.pause;
+      const desc = `${clock(s.start)}–${clock(s.end)} Uhr` + (s.pause ? `, Pause ${String(s.pause).replace(".", ",")} Std.` : "") + `, Arbeitszeit ${String(Math.round(hours * 100) / 100).replace(".", ",")} Std.`;
+      lines.push(
+        "BEGIN:VEVENT",
+        `UID:dienst-${slug(s.name)}-${ymd(s.date)}@dienstplan-kalender`,
+        `DTSTAMP:${stamp}`,
+        `DTSTART;TZID=Europe/Berlin:${ymd(s.date)}T${hm(s.start)}`,
+        `DTEND;TZID=Europe/Berlin:${ymd(s.date)}T${hm(s.end)}`,
+        fold(`SUMMARY:${esc(title)}`),
+        fold(`DESCRIPTION:${esc(desc)}`),
+        "END:VEVENT",
+      );
+    }
+    if (opts.withNotes) {
+      parsed.notes.forEach((n, i) => {
+        const next = new Date(Date.UTC(n.date.y, n.date.m - 1, n.date.d + 1));
+        const nd = { y: next.getUTCFullYear(), m: next.getUTCMonth() + 1, d: next.getUTCDate() };
+        lines.push(
+          "BEGIN:VEVENT",
+          `UID:notiz-${ymd(n.date)}-${i}-${slug(n.text).slice(0, 30)}@dienstplan-kalender`,
+          `DTSTAMP:${stamp}`,
+          `DTSTART;VALUE=DATE:${ymd(n.date)}`,
+          `DTEND;VALUE=DATE:${ymd(nd)}`,
+          fold(`SUMMARY:${esc(n.text)}`),
+          "TRANSP:TRANSPARENT",
+          "END:VEVENT",
+        );
+      });
+    }
+    lines.push("END:VCALENDAR");
+    return lines.join("\r\n") + "\r\n";
+  }
+
+  const api = { parseWorkbook, buildIcs, clock };
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  else root.Dienstplan = api;
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+<script>
+(function(){
+  const $=id=>document.getElementById(id);
+  const WT=["So","Mo","Di","Mi","Do","Fr","Sa"];
+  let parsed=null;
+  function show(msg,err){const s=$("status");s.hidden=false;s.textContent=msg;s.className="msg"+(err?" err":"");}
+  function store(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+  function load(k){try{return localStorage.getItem(k)}catch(e){return null}}
+  function render(){
+    const name=$("name").value; const body=$("list"); body.textContent="";
+    const rows=parsed.shifts.filter(s=>s.name===name).sort((a,b)=>(a.date.y-b.date.y)||(a.date.m-b.date.m)||(a.date.d-b.date.d));
+    for(const s of rows){
+      const tr=document.createElement("tr");
+      const wd=WT[new Date(s.date.y,s.date.m-1,s.date.d).getDay()];
+      [wd,`${s.date.d}.${s.date.m}.${s.date.y}`,Dienstplan.clock(s.start),Dienstplan.clock(s.end),s.pause?String(s.pause).replace(".",",")+" h":"–"].forEach(t=>{const td=document.createElement("td");td.textContent=t;tr.appendChild(td);});
+      body.appendChild(tr);
+    }
+    $("dl").disabled=!rows.length;
+    $("dl").textContent=rows.length?`${rows.length} Dienste als Kalender-Datei herunterladen`:"Keine Dienste gefunden";
+  }
+  $("file").addEventListener("change",async e=>{
+    const f=e.target.files[0]; if(!f) return;
+    if(typeof XLSX==="undefined"){show("Das Lese-Programm konnte nicht geladen werden. Bitte Internet einschalten und Seite neu laden.",true);return;}
+    try{
+      const wb=XLSX.read(await f.arrayBuffer(),{type:"array",cellDates:false});
+      parsed=Dienstplan.parseWorkbook(wb,XLSX);
+      if(!parsed.names.length){show("In dieser Datei habe ich keine Dienste gefunden. Ist es der Dienstplan mit den Tagen Mo–Fr und den Spalten von/bis?",true);$("s2").hidden=$("s3").hidden=true;return;}
+      const sel=$("name"); sel.textContent="";
+      parsed.names.forEach(n=>{const o=document.createElement("option");o.value=n;o.textContent=n;sel.appendChild(o);});
+      const last=load("dp-name"); if(last&&parsed.names.includes(last)) sel.value=last;
+      const weeks=new Set(parsed.shifts.map(s=>s.sheet)).size;
+      show(`Gelesen: ${weeks} Wochen, ${parsed.names.length} Personen.`);
+      $("s2").hidden=$("s3").hidden=false; render();
+    }catch(err){show("Die Datei konnte nicht gelesen werden. Ist es eine Excel-Datei (.xls oder .xlsx)?",true);}
+  });
+  $("name").addEventListener("change",()=>{store("dp-name",$("name").value);render();});
+  const t=load("dp-title"); if(t) $("title").value=t;
+  $("title").addEventListener("change",()=>store("dp-title",$("title").value));
+  $("dl").addEventListener("click",()=>{
+    const name=$("name").value;
+    const ics=Dienstplan.buildIcs(parsed,{name,title:$("title").value,withNotes:$("notes").checked});
+    const blob=new Blob([ics],{type:"text/calendar;charset=utf-8"});
+    const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
+    const first=parsed.shifts.find(s=>s.name===name);
+    a.download=`Dienstplan-${name.replace(/[^\wäöüÄÖÜß-]+/g,"-")}-${first?first.date.y+"-"+String(first.date.m).padStart(2,"0"):"plan"}.ics`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+  });
+})();
+</script>
+</body>
+</html>

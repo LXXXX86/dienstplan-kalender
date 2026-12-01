@@ -29,6 +29,10 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 td,th{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);font-size:.95rem}
 th{color:var(--dim);font-weight:600}
+tr.aus td{color:var(--dim);text-decoration:line-through}
+tr.aus td:first-child{text-decoration:none}
+tr.hinweis td{color:var(--dim);font-size:.85rem;border-bottom:1px solid var(--line);padding-top:0}
+td input[type=checkbox]{width:18px;height:18px;margin:0}
 .wrap{max-height:320px;overflow:auto}
 .help{color:var(--dim);font-size:.92rem}
 .help b{color:var(--fg)}
@@ -57,7 +61,7 @@ th{color:var(--dim);font-weight:600}
     <label for="title">Name der Termine im Kalender</label>
     <input id="title" type="text" value="Dienst Kita">
     <label class="check"><input id="notes" type="checkbox"> <span>Zusätzlich die Hinweise unter den Tagen als ganztägige Termine (z.&nbsp;B. „Team Blau“, „Lichterfest“)</span></label>
-    <div class="wrap"><table><thead><tr><th>Tag</th><th>Datum</th><th>Von</th><th>Bis</th><th>Pause</th></tr></thead><tbody id="list"></tbody></table></div>
+    <div class="wrap"><table><thead><tr><th>Mit</th><th>Tag</th><th>Datum</th><th>Von</th><th>Bis</th><th>Pause</th></tr></thead><tbody id="list"></tbody></table></div>
   </section>
 
   <section id="s3" hidden>
@@ -104,22 +108,45 @@ th{color:var(--dim);font-weight:600}
     return null;
   }
 
+  /** Feiertage Hamburg (inkl. Reformationstag) als "m-d"-Schlüssel für ein Jahr. */
+  function feiertage(y) {
+    const a = y % 19, b = Math.floor(y / 100), c = y % 100, d = Math.floor(b / 4), e = b % 4;
+    const f = Math.floor((b + 8) / 25), g = Math.floor((b - f + 1) / 3), h = (19 * a + b - d - g + 15) % 30;
+    const i = Math.floor(c / 4), k = c % 4, l = (32 + 2 * e + 2 * i - h - k) % 7, m = Math.floor((a + 11 * h + 22 * l) / 451);
+    const om = Math.floor((h + l - 7 * m + 114) / 31), od = ((h + l - 7 * m + 114) % 31) + 1;
+    const rel = (n, name) => { const t = new Date(Date.UTC(y, om - 1, od + n)); return [`${t.getUTCMonth() + 1}-${t.getUTCDate()}`, name]; };
+    return new Map([
+      ["1-1", "Neujahr"], rel(-2, "Karfreitag"), rel(1, "Ostermontag"), ["5-1", "Tag der Arbeit"], rel(39, "Himmelfahrt"),
+      rel(50, "Pfingstmontag"), ["10-3", "Tag der Deutschen Einheit"], ["10-31", "Reformationstag"], ["12-25", "1. Weihnachtstag"], ["12-26", "2. Weihnachtstag"],
+    ]);
+  }
+  const feiertag = (d) => feiertage(d.y).get(`${d.m}-${d.d}`) || null;
+
+  /** Hat die Kopfzelle eine Hintergrundfarbe? (nur lesbar mit cellStyles) */
+  const hatFarbe = (cell) => !!(cell && cell.s && cell.s.patternType && cell.s.patternType !== "none" && cell.s.fgColor);
+
   const isName = (v) => typeof v === "string" && v.trim() !== "" && !/^\d+$/.test(v.trim());
 
   function parseWorkbook(wb, XLSX) {
     const shifts = []; // {name, date:{y,m,d}, start, end, pause, sheet}
     const notes = []; // {date, text, sheet}
     for (const sheetName of wb.SheetNames) {
-      const rows = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, raw: true, defval: null });
+      const ws = wb.Sheets[sheetName];
+      const rows = XLSX.utils.sheet_to_json(ws, { header: 1, raw: true, defval: null });
+      const start = ws["!ref"] ? XLSX.utils.decode_range(ws["!ref"]).s : { r: 0, c: 0 };
+      const zelle = (r, c) => ws[XLSX.utils.encode_cell({ r: start.r + r, c: start.c + c })];
       const hr = rows.findIndex((r) => (r || []).filter((c) => typeof c === "string" && TAGE.includes(c.trim())).length >= 3);
       if (hr < 0) continue;
       const days = [];
       rows[hr].forEach((c, i) => {
         if (typeof c === "string" && TAGE.includes(c.trim())) {
           const date = toDate(rows[hr][i + 1], XLSX) || toDate(rows[hr][i + 2], XLSX);
-          if (date) days.push({ col: i, date });
+          if (date) days.push({ col: i, date, farbe: hatFarbe(zelle(hr, i)) });
         }
       });
+      // Tage ohne Kopf-Farbe, während die anderen Tage farbig sind = in der Excel "ausgeblendet" (z. B. Kita zu)
+      const farbig = days.filter((d) => d.farbe).length;
+      days.forEach((d) => { d.aus = farbig > 0 && !d.farbe ? "in der Excel ausgeblendet" : feiertag(d.date) ? `Feiertag (${feiertag(d.date)})` : null; });
       let lastStaff = hr;
       for (let r = hr + 1; r < rows.length; r++) {
         const row = rows[r] || [];
@@ -131,7 +158,7 @@ th{color:var(--dim);font-weight:600}
           if (start == null || end == null || end <= start) continue;
           const p = row[day.col + 2];
           const pause = typeof p === "number" && p > 0 && p < 3 ? p : 0;
-          shifts.push({ name: row[0].trim(), date: day.date, start, end, pause, sheet: sheetName });
+          shifts.push({ name: row[0].trim(), date: day.date, start, end, pause, sheet: sheetName, aus: day.aus });
           found = true;
         }
         if (found) lastStaff = r;
@@ -140,6 +167,7 @@ th{color:var(--dim);font-weight:600}
         const row = rows[r] || [];
         if (row[0] != null && row[0] !== "") continue;
         days.forEach((day, k) => {
+          if (day.aus) return;
           const until = k + 1 < days.length ? days[k + 1].col : day.col + 4;
           for (let c = day.col; c < until; c++) {
             const t = row[c];
@@ -178,7 +206,8 @@ th{color:var(--dim);font-weight:600}
     const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}00Z`;
     const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Dienstplan Kalender//DE", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", ...VTZ];
     const title = (opts.title || "Dienst").trim() || "Dienst";
-    for (const s of parsed.shifts.filter((x) => x.name === opts.name)) {
+    const weg = opts.skip || new Set();
+    for (const s of parsed.shifts.filter((x) => x.name === opts.name && !weg.has(ymd(x.date)))) {
       const hours = (s.end - s.start) / 60 - s.pause;
       const desc = `${clock(s.start)}–${clock(s.end)} Uhr` + (s.pause ? `, Pause ${String(s.pause).replace(".", ",")} Std.` : "") + `, Arbeitszeit ${String(Math.round(hours * 100) / 100).replace(".", ",")} Std.`;
       lines.push(
@@ -212,7 +241,7 @@ th{color:var(--dim);font-weight:600}
     return lines.join("\r\n") + "\r\n";
   }
 
-  const api = { parseWorkbook, buildIcs, clock };
+  const api = { parseWorkbook, buildIcs, clock, ymd };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.Dienstplan = api;
 })(typeof window !== "undefined" ? window : globalThis);
@@ -221,27 +250,37 @@ th{color:var(--dim);font-weight:600}
 (function(){
   const $=id=>document.getElementById(id);
   const WT=["So","Mo","Di","Mi","Do","Fr","Sa"];
-  let parsed=null;
+  let parsed=null; let skip=new Set();
   function show(msg,err){const s=$("status");s.hidden=false;s.textContent=msg;s.className="msg"+(err?" err":"");}
   function store(k,v){try{localStorage.setItem(k,v)}catch(e){}}
   function load(k){try{return localStorage.getItem(k)}catch(e){return null}}
   function render(){
     const name=$("name").value; const body=$("list"); body.textContent="";
     const rows=parsed.shifts.filter(s=>s.name===name).sort((a,b)=>(a.date.y-b.date.y)||(a.date.m-b.date.m)||(a.date.d-b.date.d));
+    skip=new Set(rows.filter(s=>s.aus).map(s=>Dienstplan.ymd(s.date)));
     for(const s of rows){
-      const tr=document.createElement("tr");
+      const tr=document.createElement("tr"); const key=Dienstplan.ymd(s.date);
+      const tdc=document.createElement("td"); const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=!s.aus;
+      cb.setAttribute("aria-label",`Dienst am ${s.date.d}.${s.date.m}. übernehmen`);
+      cb.addEventListener("change",()=>{cb.checked?skip.delete(key):skip.add(key);tr.classList.toggle("aus",!cb.checked);zaehle(rows);});
+      tdc.appendChild(cb); tr.appendChild(tdc); if(s.aus) tr.classList.add("aus");
       const wd=WT[new Date(s.date.y,s.date.m-1,s.date.d).getDay()];
       [wd,`${s.date.d}.${s.date.m}.${s.date.y}`,Dienstplan.clock(s.start),Dienstplan.clock(s.end),s.pause?String(s.pause).replace(".",",")+" h":"–"].forEach(t=>{const td=document.createElement("td");td.textContent=t;tr.appendChild(td);});
       body.appendChild(tr);
+      if(s.aus){const hr=document.createElement("tr");hr.className="hinweis";const td=document.createElement("td");td.colSpan=6;td.textContent=`↑ nicht übernommen: ${s.aus} – Häkchen setzen, falls doch Dienst`;hr.appendChild(td);body.appendChild(hr);}
     }
-    $("dl").disabled=!rows.length;
-    $("dl").textContent=rows.length?`${rows.length} Dienste als Kalender-Datei herunterladen`:"Keine Dienste gefunden";
+    zaehle(rows);
+  }
+  function zaehle(rows){
+    const n=rows.filter(s=>!skip.has(Dienstplan.ymd(s.date))).length;
+    $("dl").disabled=!n;
+    $("dl").textContent=n?`${n} Dienste als Kalender-Datei herunterladen`:"Keine Dienste ausgewählt";
   }
   $("file").addEventListener("change",async e=>{
     const f=e.target.files[0]; if(!f) return;
     if(typeof XLSX==="undefined"){show("Das Lese-Programm konnte nicht geladen werden. Bitte Internet einschalten und Seite neu laden.",true);return;}
     try{
-      const wb=XLSX.read(await f.arrayBuffer(),{type:"array",cellDates:false});
+      const wb=XLSX.read(await f.arrayBuffer(),{type:"array",cellDates:false,cellStyles:true});
       parsed=Dienstplan.parseWorkbook(wb,XLSX);
       if(!parsed.names.length){show("In dieser Datei habe ich keine Dienste gefunden. Ist es der Dienstplan mit den Tagen Mo–Fr und den Spalten von/bis?",true);$("s2").hidden=$("s3").hidden=true;return;}
       const sel=$("name"); sel.textContent="";
@@ -257,7 +296,7 @@ th{color:var(--dim);font-weight:600}
   $("title").addEventListener("change",()=>store("dp-title",$("title").value));
   $("dl").addEventListener("click",()=>{
     const name=$("name").value;
-    const ics=Dienstplan.buildIcs(parsed,{name,title:$("title").value,withNotes:$("notes").checked});
+    const ics=Dienstplan.buildIcs(parsed,{name,title:$("title").value,withNotes:$("notes").checked,skip});
     const blob=new Blob([ics],{type:"text/calendar;charset=utf-8"});
     const a=document.createElement("a"); a.href=URL.createObjectURL(blob);
     const first=parsed.shifts.find(s=>s.name===name);
